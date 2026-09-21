@@ -327,3 +327,8 @@ html, body{margin:0; padding:0;}
 
   .kasa-settings-row{ display:flex; gap:8px; margin-bottom:10px; }
   .kasa-settings-row .kasa-input{ flex:1; }
+
+.kasa-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+.kasa-table th { border-bottom: 2px solid var(--line); font-weight: 600; padding: 12px; font-size: 13px; color: var(--ink-soft); }
+.kasa-table td { border-bottom: 1px solid var(--line); padding: 12px; font-size: 14px; }
+.kasa-table tr:last-child td { border-bottom: none; }

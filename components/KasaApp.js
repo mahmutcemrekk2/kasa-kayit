@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, Fragment } from 'react';
 import {
   supabase,
   GENERAL_ID,
@@ -47,6 +47,13 @@ export default function KasaApp() {
   const [debts, setDebts] = useState([]);
   const [debtPayments, setDebtPayments] = useState([]);
   const [installments, setInstallments] = useState([]);
+  const [receivables, setReceivables] = useState([]);
+  const [receivableInstallments, setReceivableInstallments] = useState([]);
+  const [paymentReceivableId, setPaymentReceivableId] = useState(null);
+  const [editingReceivableInstId, setEditingReceivableInstId] = useState(null);
+  const [editReceivableInstAmount, setEditReceivableInstAmount] = useState('');
+  const [newReceivable, setNewReceivable] = useState({ party: '', description: '', amount: '', installmentCount: '1', date: new Date().toISOString().split('T')[0] });
+
   const [banks, setBanks] = useState([]);
   const [agreements, setAgreements] = useState([]);
   const [agreementPayments, setAgreementPayments] = useState([]);
@@ -64,6 +71,322 @@ export default function KasaApp() {
   const [filter, setFilter] = useState('all');
   const [formType, setFormType] = useState('gider');
   const [projectTab, setProjectTab] = useState('hareketler');
+
+  async function handleAddReceivable(rec) {
+    // rec: { projectId, party, description, totalAmount, date, installmentCount, installments: [{amount, dueDate}] }
+    setLoading(true);
+    try {
+      const recId = crypto.randomUUID();
+      const recRow = {
+        id: recId,
+        project_id: rec.projectId,
+        party: rec.party,
+        description: rec.description,
+        total_amount: rec.totalAmount,
+        currency: 'TRY',
+        receivable_date: rec.date,
+        added_by: settings?.user1 || 'Bilinmiyor'
+      };
+      
+      const { error: rErr } = await supabase.from('kasa_receivables').insert(recRow);
+      if (rErr) throw rErr;
+      
+      const instRows = rec.installments.map((inst, i) => ({
+        id: crypto.randomUUID(),
+        receivable_id: recId,
+        installment_no: i + 1,
+        due_date: inst.dueDate,
+        amount: inst.amount,
+        paid: false
+      }));
+      
+      const { error: iErr } = await supabase.from('kasa_receivable_installments').insert(instRows);
+      if (iErr) throw iErr;
+      
+      await loadAll();
+    } catch (e) {
+      alert("Hata: " + e.message);
+      setLoading(false);
+    }
+  }
+
+  async function handleDeleteReceivable(id) {
+    if (!confirm('Bu ödeme planını tamamen silmek istediğinize emin misiniz?')) return;
+    setLoading(true);
+    try {
+      await supabase.from('kasa_receivable_installments').delete().eq('receivable_id', id);
+      await supabase.from('kasa_receivables').delete().eq('id', id);
+      await loadAll();
+    } catch (e) {
+      alert("Hata: " + e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const handleDropReceivable = async (draggedId, targetId) => {
+    if (draggedId === targetId) return;
+    
+    const sorted = [...receivables.filter(r => r.project_id === activeProjectId)].sort((a,b) => new Date(a.created_at) - new Date(b.created_at));
+    const originalDates = sorted.map(r => r.created_at);
+    
+    const draggedIdx = sorted.findIndex(r => r.id === draggedId);
+    const targetIdx = sorted.findIndex(r => r.id === targetId);
+    if (draggedIdx === -1 || targetIdx === -1) return;
+    
+    const [draggedItem] = sorted.splice(draggedIdx, 1);
+    sorted.splice(targetIdx, 0, draggedItem);
+    
+    const updates = sorted.map((item, index) => ({
+      id: item.id,
+      new_date: originalDates[index],
+      old_date: item.created_at
+    })).filter(u => u.new_date !== u.old_date);
+    
+    if (updates.length === 0) return;
+    
+    const newRecs = receivables.map(r => {
+      const u = updates.find(x => x.id === r.id);
+      if (u) return { ...r, created_at: u.new_date };
+      return r;
+    });
+    setReceivables(newRecs);
+    
+    try {
+      for (const u of updates) {
+        await supabase.from('kasa_receivables').update({ created_at: u.new_date }).eq('id', u.id);
+      }
+    } catch(e) {
+      console.error("Sıralama güncellenemedi:", e);
+    }
+  };
+
+  async function handleDuplicateReceivable(id) {
+    const original = receivables.find(r => r.id === id);
+    if (!original) return;
+
+    const newName = window.prompt("Kopyalanacak plan için yeni Kişi/Firma adını giriniz:");
+    if (!newName || newName.trim() === '') return;
+
+    setLoading(true);
+    try {
+      const recId = crypto.randomUUID();
+      const recRow = {
+        id: recId,
+        project_id: original.project_id,
+        party: newName.trim(),
+        description: original.description,
+        total_amount: original.total_amount,
+        currency: original.currency,
+        receivable_date: original.receivable_date,
+        added_by: settings?.user1 || 'Bilinmiyor',
+        created_at: new Date().toISOString()
+      };
+      
+      const { error: rErr } = await supabase.from('kasa_receivables').insert(recRow);
+      if (rErr) throw rErr;
+      
+      const originalInsts = receivableInstallments.filter(i => i.receivable_id === id).sort((a,b) => a.installment_no - b.installment_no);
+      
+      const instRows = originalInsts.map(inst => ({
+        id: crypto.randomUUID(),
+        receivable_id: recId,
+        installment_no: inst.installment_no,
+        due_date: inst.due_date,
+        amount: inst.amount,
+        paid: false,
+        paid_date: null,
+        paid_by: null,
+        transaction_id: null
+      }));
+      
+      if (instRows.length > 0) {
+        const { error: iErr } = await supabase.from('kasa_receivable_installments').insert(instRows);
+        if (iErr) throw iErr;
+      }
+      
+      await loadAll();
+    } catch(e) {
+      alert("Hata: " + e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleUpdateReceivableInstallmentAmount(instId) {
+    const val = parseFloat(editReceivableInstAmount);
+    if (isNaN(val) || val < 0) return;
+    
+    const targetInst = receivableInstallments.find(i => i.id === instId);
+    if (!targetInst) return;
+    
+    const allInsts = receivableInstallments.filter(i => i.receivable_id === targetInst.receivable_id).sort((a,b) => a.installment_no - b.installment_no);
+    if (allInsts.length < 2) {
+      try { await supabase.from('kasa_receivable_installments').update({ amount: val }).eq('id', instId); } catch(e) {}
+    } else {
+      const diff = val - targetInst.amount;
+      const lastInst = allInsts[allInsts.length - 1];
+      let balanceInst = lastInst;
+      if (lastInst.id === instId) {
+        balanceInst = allInsts[allInsts.length - 2];
+      }
+      const newBalanceAmount = balanceInst.amount - diff;
+      
+      try {
+        await supabase.from('kasa_receivable_installments').update({ amount: val }).eq('id', instId);
+        await supabase.from('kasa_receivable_installments').update({ amount: newBalanceAmount }).eq('id', balanceInst.id);
+      } catch(e) {}
+    }
+    
+    setEditingReceivableInstId(null);
+    setLoading(true);
+    try {
+      const { data } = await supabase.from('kasa_receivable_installments').select('*');
+      setReceivableInstallments(data || []);
+      
+      const { data: recData } = await supabase.from('kasa_receivables').select('*');
+      setReceivables(recData || []);
+    } catch(e) {}
+    setLoading(false);
+  }
+
+  async function handleEditReceivableSave(updatedRec) {
+    setLoading(true);
+    try {
+      const original = receivables.find(r => r.id === updatedRec.id);
+      const diff = updatedRec.total_amount - original.total_amount;
+      
+      const { error: rErr } = await supabase.from('kasa_receivables').update({
+        party: updatedRec.party,
+        description: updatedRec.description,
+        total_amount: updatedRec.total_amount,
+        receivable_date: updatedRec.receivable_date
+      }).eq('id', updatedRec.id);
+      if (rErr) throw rErr;
+      
+      if (Math.abs(diff) > 0.001) {
+        const allInsts = receivableInstallments.filter(i => i.receivable_id === updatedRec.id).sort((a,b) => a.installment_no - b.installment_no);
+        if (allInsts.length > 0) {
+          const lastInst = allInsts[allInsts.length - 1];
+          const newAmount = lastInst.amount + diff;
+          await supabase.from('kasa_receivable_installments').update({ amount: newAmount }).eq('id', lastInst.id);
+        }
+      }
+      
+      await loadAll();
+    } catch(e) {
+      alert("Hata: " + e.message);
+    } finally {
+      setLoading(false);
+      setEditReceivableTarget(null);
+    }
+  }
+
+  async function handleAddReceivableInstallment(receivableId) {
+    const insts = receivableInstallments.filter(i => i.receivable_id === receivableId).sort((a,b) => a.installment_no - b.installment_no);
+    const lastInst = insts.length > 0 ? insts[insts.length - 1] : null;
+    let nextNo = 1;
+    let nextDate = new Date();
+    if (lastInst) {
+      nextNo = lastInst.installment_no + 1;
+      nextDate = new Date(lastInst.due_date);
+      nextDate.setMonth(nextDate.getMonth() + 1);
+    }
+    const newInst = {
+      id: crypto.randomUUID(),
+      receivable_id: receivableId,
+      installment_no: nextNo,
+      due_date: nextDate.toISOString().split('T')[0],
+      amount: 0,
+      paid: false
+    };
+    try {
+      await supabase.from('kasa_receivable_installments').insert(newInst);
+      const { data } = await supabase.from('kasa_receivable_installments').select('*');
+      if (data) setReceivableInstallments(data);
+    } catch (e) {
+      alert("Hata: " + e.message);
+    }
+  }
+
+  async function handleDeleteReceivableInstallment(instId) {
+    if (!confirm('Bu taksiti silmek istediğinize emin misiniz?')) return;
+    
+    const targetInst = receivableInstallments.find(i => i.id === instId);
+    if (!targetInst) return;
+    
+    const remainingInsts = receivableInstallments.filter(i => i.receivable_id === targetInst.receivable_id && i.id !== instId).sort((a,b) => a.installment_no - b.installment_no);
+    
+    try {
+      await supabase.from('kasa_receivable_installments').delete().eq('id', instId);
+      
+      if (remainingInsts.length > 0 && targetInst.amount > 0) {
+        const lastInst = remainingInsts[remainingInsts.length - 1];
+        const newBalanceAmount = lastInst.amount + targetInst.amount;
+        await supabase.from('kasa_receivable_installments').update({ amount: newBalanceAmount }).eq('id', lastInst.id);
+      }
+      
+      const { data } = await supabase.from('kasa_receivable_installments').select('*');
+      if (data) setReceivableInstallments(data);
+    } catch(e) {
+      alert("Hata: " + e.message);
+    }
+  }
+
+  async function handlePayReceivableInstallment(instId, amount, projectId, desc) {
+    const today = new Date().toISOString().split('T')[0];
+    const dateInput = prompt('Tahsilat tarihini girin (YYYY-AA-GG):', today);
+    if (!dateInput) return;
+    
+    setLoading(true);
+    try {
+      // 1. Transaction ekle (Gelir)
+      const txnId = crypto.randomUUID();
+      const txnRow = {
+        id: txnId,
+        project_id: projectId,
+        type: 'gelir',
+        amount: amount,
+        category: 'Kat Maliki Ödemesi',
+        description: desc || 'Ödeme Planı Tahsilatı',
+        bank: 'Nakit', // Varsayılan banka
+        txn_date: dateInput,
+        added_by: settings?.user1 || 'Bilinmiyor'
+      };
+      
+      const { error: tErr } = await supabase.from('kasa_transactions').insert(txnRow);
+      if (tErr) throw tErr;
+      
+      // 2. Taksiti ödendi yap
+      const { error: iErr } = await supabase.from('kasa_receivable_installments')
+        .update({ paid: true, paid_date: new Date().toISOString().split('T')[0], transaction_id: txnId, paid_by: settings?.user1 || 'Bilinmiyor' })
+        .eq('id', instId);
+        
+      if (iErr) throw iErr;
+      
+      await loadAll();
+    } catch(e) {
+      alert("Hata: " + e.message);
+      setLoading(false);
+    }
+  }
+
+  const [recFilter, setRecFilter] = useState('hepsi');
+  const projectReceivables = receivables
+    .filter(r => (activeProjectId === '__all__' ? true : r.project_id === activeProjectId))
+    .sort((a,b) => new Date(a.created_at) - new Date(b.created_at));
+  
+  const recTotals = {
+    beklenen: projectReceivables.reduce((acc, r) => {
+      const unpaid = receivableInstallments.filter(i => i.receivable_id === r.id && !i.paid).reduce((s, i) => s + Number(i.amount), 0);
+      return acc + unpaid;
+    }, 0),
+    alinan: projectReceivables.reduce((acc, r) => {
+      const paid = receivableInstallments.filter(i => i.receivable_id === r.id && i.paid).reduce((s, i) => s + Number(i.amount), 0);
+      return acc + paid;
+    }, 0)
+  };
+
   const [debtFormType, setDebtFormType] = useState('alinan');
   const [debtFilter, setDebtFilter] = useState('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -71,6 +394,7 @@ export default function KasaApp() {
   const [editProjectTarget, setEditProjectTarget] = useState(null);
   const [editDebtTarget, setEditDebtTarget] = useState(null);
   const [editTxnTarget, setEditTxnTarget] = useState(null);
+  const [editReceivableTarget, setEditReceivableTarget] = useState(null);
   const [confirmModal, setConfirmModal] = useState(null); // { message, onYes }
 
   useEffect(() => {
@@ -109,6 +433,12 @@ export default function KasaApp() {
       const { data: agreementPaymentRows, error: agrPmErr } = await supabase.from('kasa_agreement_payments').select('*');
       if (agrPmErr) throw agrPmErr;
 
+      const { data: recRows, error: recErr } = await supabase.from('kasa_receivables').select('*');
+      if (recErr) throw recErr;
+      
+      const { data: recInstRows, error: recInstErr } = await supabase.from('kasa_receivable_installments').select('*');
+      if (recInstErr) throw recInstErr;
+
       const { data: rateRow, error: rErr } = await supabase.from('kasa_rates').select('*').eq('id', 1).maybeSingle();
       if (rErr) throw rErr;
 
@@ -128,14 +458,16 @@ export default function KasaApp() {
       setBanks(bankRows || []);
       setAgreements(agreementRows || []);
       setAgreementPayments(agreementPaymentRows || []);
+      setReceivables(recRows || []);
+      setReceivableInstallments(recInstRows || []);
       setRates(rateRow || null);
-      setView(settingsRow ? 'login' : 'setup');
+      setView((prev) => prev === 'loading' ? (settingsRow ? 'login' : 'setup') : prev);
 
       if (settingsRow) {
         const savedUser = readSession();
         if (savedUser && (savedUser === settingsRow.user1 || savedUser === settingsRow.user2)) {
           setCurrentUser(savedUser);
-          setView('overview');
+          setView((prev) => (prev === 'loading' || prev === 'setup' || prev === 'login') ? 'overview' : prev);
         }
       }
 
@@ -585,6 +917,19 @@ export default function KasaApp() {
           debtFilter={debtFilter} setDebtFilter={setDebtFilter}
           rates={rates} ratesLoading={ratesLoading} onRefreshRates={refreshRates}
           showRateIssue={projectTab === 'borclar' && shouldShowRateIssue()}
+          activeProjectId={activeProjectId}
+          recTotals={recTotals}
+          projectReceivables={projectReceivables}
+          receivableInstallments={receivableInstallments}
+          newReceivable={newReceivable} setNewReceivable={setNewReceivable}
+          paymentReceivableId={paymentReceivableId} setPaymentReceivableId={setPaymentReceivableId}
+          editingReceivableInstId={editingReceivableInstId} setEditingReceivableInstId={setEditingReceivableInstId}
+          editReceivableInstAmount={editReceivableInstAmount} setEditReceivableInstAmount={setEditReceivableInstAmount}
+          handleAddReceivable={handleAddReceivable} handlePayReceivableInstallment={handlePayReceivableInstallment}
+          handleUpdateReceivableInstallmentAmount={handleUpdateReceivableInstallmentAmount} handleAddReceivableInstallment={handleAddReceivableInstallment}
+          handleDeleteReceivableInstallment={handleDeleteReceivableInstallment} handleDeleteReceivable={handleDeleteReceivable}
+          handleDropReceivable={handleDropReceivable} handleDuplicateReceivable={handleDuplicateReceivable}
+          editReceivableTarget={editReceivableTarget} setEditReceivableTarget={setEditReceivableTarget} handleEditReceivableSave={handleEditReceivableSave}
           rateIssueAttempted={rateIssueAttempted}
           onRetryRates={async () => { await refreshRates(); setRateIssueAttempted(true); }}
           onCloseRateIssue={() => { setRateIssueDismissed(true); setRateIssueAttempted(false); }}
@@ -747,6 +1092,14 @@ export default function KasaApp() {
             if (ok) setEditTxnTarget(null);
             return ok;
           }}
+        />
+      )}
+
+      {editReceivableTarget && (
+        <EditReceivableModal
+          receivable={editReceivableTarget}
+          onClose={() => setEditReceivableTarget(null)}
+          onSave={handleEditReceivableSave}
         />
       )}
 
@@ -1196,12 +1549,18 @@ function DebtForm({ projects, showProjectSelect, debtFormType, setDebtFormType, 
 }
 
 function ProjectScreen(props) {
+  const [previewInstallments, setPreviewInstallments] = useState(null);
   const {
     settings, project, projects, currentUser, totals, debtTotals, txns, debts, debtPayments, installments,
     banks, onAddBank,
     agreements, agreementPayments, agreementTotals, onAddAgreement, onOpenAgreementPayments, onEditAgreement, onDeleteAgreement,
     filter, setFilter, formType, setFormType, projectTab, setProjectTab,
     debtFormType, setDebtFormType, debtFilter, setDebtFilter,
+    activeProjectId, recTotals, projectReceivables, receivableInstallments,
+    newReceivable, setNewReceivable, paymentReceivableId, setPaymentReceivableId,
+    editingReceivableInstId, setEditingReceivableInstId, editReceivableInstAmount, setEditReceivableInstAmount,
+    handleAddReceivable, handlePayReceivableInstallment, handleUpdateReceivableInstallmentAmount, handleAddReceivableInstallment, handleDeleteReceivableInstallment, handleDeleteReceivable, handleDropReceivable, handleDuplicateReceivable,
+    editReceivableTarget, setEditReceivableTarget, handleEditReceivableSave,
     rates, ratesLoading, onRefreshRates, showRateIssue, rateIssueAttempted, onRetryRates, onCloseRateIssue,
     onBack, onLogout, onAddTxn, onEditTxn, onDeleteTxn, onAddDebt, onOpenPayments, onEditDebt, onDeleteDebt,
   } = props;
@@ -1209,6 +1568,7 @@ function ProjectScreen(props) {
   const [txnError, setTxnError] = useState('');
   const [addBankOpen, setAddBankOpen] = useState(false);
   const [txnPartySearch, setTxnPartySearch] = useState('');
+  const [draggedRecId, setDraggedRecId] = useState(null);
   if (!project) return null;
   const cats = CATS_GELIR;
 
@@ -1253,6 +1613,7 @@ function ProjectScreen(props) {
       <div className="kasa-tabs">
         <button className={projectTab === 'hareketler' ? 'active' : ''} onClick={() => setProjectTab('hareketler')}>Kasa Hareketleri</button>
         <button className={projectTab === 'borclar' ? 'active' : ''} onClick={() => setProjectTab('borclar')}>Borçlar</button>
+        <button className={projectTab === 'odeme_planlari' ? 'active' : ''} onClick={() => setProjectTab('odeme_planlari')}>Ödeme Planları</button>
         <button className={projectTab === 'anlasmalar' ? 'active' : ''} onClick={() => setProjectTab('anlasmalar')}>Anlaşmalar</button>
       </div>
 
@@ -1276,6 +1637,274 @@ function ProjectScreen(props) {
           <div className="kasa-grid">
             <AgreementForm projects={projects} showProjectSelect={false} onAdd={onAddAgreement} />
             <AgreementList agreements={agreements} agreementPayments={agreementPayments} projects={projects} showProjectTag={false} onOpenPayments={onOpenAgreementPayments} onEdit={onEditAgreement} onDelete={onDeleteAgreement} />
+          </div>
+        </>
+      ) : projectTab === 'odeme_planlari' ? (
+        <>
+          <div className="kasa-stats">
+            <div className="kasa-stat expense">
+              <p className="kasa-stat-label">Beklenen Tahsilat</p>
+              <p className="kasa-stat-value">{fmtMoney(recTotals.beklenen)}</p>
+            </div>
+            <div className="kasa-stat income">
+              <p className="kasa-stat-label">Alınan Tahsilat</p>
+              <p className="kasa-stat-value">{fmtMoney(recTotals.alinan)}</p>
+            </div>
+            <div className="kasa-stat main">
+              <div className="kasa-seal"></div>
+              <p className="kasa-stat-label">Toplam Ödeme Planı</p>
+              <p className="kasa-stat-value">{fmtMoney(recTotals.beklenen + recTotals.alinan)}</p>
+            </div>
+          </div>
+          <div className="kasa-grid">
+            <div className="kasa-panel">
+              <h2>Yeni Ödeme Planı Ekle (Alacak)</h2>
+              <div className="kasa-fis">
+                <label className="kasa-field">Kat Maliki / Kişi</label>
+                <input className="kasa-input" value={newReceivable.party} onChange={e => setNewReceivable({...newReceivable, party: e.target.value})} placeholder="Örn. Ahmet Yılmaz" />
+                
+                <label className="kasa-field">Toplam Tutar (₺)</label>
+                <input className="kasa-input" type="number" min="0" step="0.01" value={newReceivable.amount} onChange={e => setNewReceivable({...newReceivable, amount: e.target.value})} placeholder="0.00" />
+                
+                <label className="kasa-field">Açıklama</label>
+                <input className="kasa-input" value={newReceivable.description} onChange={e => setNewReceivable({...newReceivable, description: e.target.value})} placeholder="Örn. Aidat, Katılım Payı" />
+                
+                <label className="kasa-field">Başlangıç Tarihi</label>
+                <input className="kasa-input" type="date" value={newReceivable.date} onChange={e => setNewReceivable({...newReceivable, date: e.target.value})} />
+                
+                <label className="kasa-field">Taksit Sayısı</label>
+                <input className="kasa-input" type="number" min="1" step="1" value={newReceivable.installmentCount} onChange={e => setNewReceivable({...newReceivable, installmentCount: e.target.value})} />
+                
+                {!previewInstallments ? (
+                  <button className="kasa-btn-solid" onClick={() => {
+                    const amt = parseFloat(newReceivable.amount);
+                    const cnt = parseInt(newReceivable.installmentCount);
+                    if (!newReceivable.party || !amt || !cnt || !newReceivable.date) {
+                      alert("Lütfen kişi, tutar, tarih ve taksit sayısını girin."); return;
+                    }
+                    let pid = props.activeProjectId || activeProjectId;
+                    if (pid === '__all__') {
+                       alert("Lütfen önce bir proje seçin."); return;
+                    }
+                    
+                    const insts = [];
+                    const instAmt = Math.floor((amt / cnt) * 100) / 100;
+                    let rem = amt - (instAmt * cnt);
+                    
+                    let currDate = new Date(newReceivable.date);
+                    for (let i = 0; i < cnt; i++) {
+                       let a = instAmt;
+                       if (i === cnt - 1) a += rem;
+                       insts.push({
+                         id: i,
+                         amount: a.toFixed(2),
+                         dueDate: currDate.toISOString().split('T')[0]
+                       });
+                       currDate.setMonth(currDate.getMonth() + 1);
+                    }
+                    setPreviewInstallments(insts);
+                  }}>Taksitleri Hesapla</button>
+                ) : (
+                  <button className="kasa-btn-solid" style={{ background: '#7f8c8d' }} onClick={() => setPreviewInstallments(null)}>İptal Et</button>
+                )}
+              </div>
+              
+              {previewInstallments && (
+                <div style={{ marginTop: 20, padding: 15, background: 'var(--bg)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                  <h4 style={{ margin: '0 0 15px 0' }}>Taksitleri Düzenle</h4>
+                  <table className="kasa-table" style={{ marginBottom: 15 }}>
+                    <thead>
+                      <tr>
+                        <th style={{ textAlign: 'left' }}>Taksit No</th>
+                        <th style={{ textAlign: 'left' }}>Tarih</th>
+                        <th style={{ textAlign: 'left' }}>Tutar</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {previewInstallments.map((inst, idx) => (
+                        <tr key={inst.id}>
+                          <td>{idx + 1}</td>
+                          <td>
+                            <input type="date" className="kasa-input" style={{ padding: '4px 8px', width: '100%' }} value={inst.dueDate} onChange={(e) => {
+                              const newInsts = [...previewInstallments];
+                              newInsts[idx].dueDate = e.target.value;
+                              setPreviewInstallments(newInsts);
+                            }} />
+                          </td>
+                          <td>
+                            <input type="number" className="kasa-input" style={{ padding: '4px 8px', width: '100%' }} value={inst.amount} onChange={(e) => {
+                              const newInsts = [...previewInstallments];
+                              newInsts[idx].amount = e.target.value;
+                              setPreviewInstallments(newInsts);
+                            }} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 15 }}>
+                     <div style={{ fontWeight: 'bold' }}>
+                       Toplam: {fmtMoney(previewInstallments.reduce((sum, i) => sum + Number(i.amount || 0), 0))} / {fmtMoney(newReceivable.amount)}
+                     </div>
+                     <button className="kasa-btn-solid" onClick={() => {
+                        const totalInput = previewInstallments.reduce((sum, i) => sum + Number(i.amount || 0), 0);
+                        if (Math.abs(totalInput - parseFloat(newReceivable.amount)) > 0.1) {
+                           if (!confirm(`Girdiğiniz taksitlerin toplamı (${totalInput}) ile ana tutar (${newReceivable.amount}) eşleşmiyor. Yine de kaydetmek istiyor musunuz?`)) {
+                             return;
+                           }
+                        }
+                        
+                        let pid = props.activeProjectId || activeProjectId;
+                        handleAddReceivable({
+                          projectId: pid,
+                          party: newReceivable.party,
+                          description: newReceivable.description,
+                          totalAmount: parseFloat(newReceivable.amount),
+                          date: newReceivable.date,
+                          installmentCount: parseInt(newReceivable.installmentCount),
+                          installments: previewInstallments
+                        });
+                        setNewReceivable({ party: '', description: '', amount: '', installmentCount: '1', date: new Date().toISOString().split('T')[0] });
+                        setPreviewInstallments(null);
+                     }}>Planı Kaydet</button>
+                  </div>
+                </div>
+              )}
+            </div>
+            
+            <div className="kasa-panel" style={{ overflowX: 'auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+                <h2 style={{ margin: 0 }}>Ödeme Planları</h2>
+              </div>
+              {projectReceivables.length === 0 ? (
+                <p style={{ color: 'var(--text-light)', textAlign: 'center', margin: '40px 0' }}>Henüz bir ödeme planı yok.</p>
+              ) : (
+                <table className="kasa-table">
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', padding: '12px' }}>Kişi</th>
+                      <th style={{ textAlign: 'left', padding: '12px' }}>Açıklama</th>
+                      <th style={{ textAlign: 'right', padding: '12px' }}>Toplam Tutar</th>
+                      <th style={{ textAlign: 'center', padding: '12px' }}>Durum</th>
+                      <th style={{ textAlign: 'center', padding: '12px' }}>Taksitler</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {projectReceivables.map(r => {
+                      const insts = receivableInstallments.filter(i => i.receivable_id === r.id).sort((a,b)=>a.installment_no - b.installment_no);
+                      const paidCount = insts.filter(i => i.paid).length;
+                      const allPaid = paidCount === insts.length && insts.length > 0;
+                      return (
+                        <Fragment key={r.id}>
+                          <tr 
+                            style={{ 
+                              background: allPaid ? 'rgba(39,174,96,0.1)' : 'transparent',
+                              cursor: 'grab',
+                              opacity: draggedRecId === r.id ? 0.5 : 1
+                            }}
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.effectAllowed = 'move';
+                              setDraggedRecId(r.id);
+                            }}
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              if (draggedRecId && draggedRecId !== r.id) {
+                                handleDropReceivable(draggedRecId, r.id);
+                              }
+                              setDraggedRecId(null);
+                            }}
+                            onDragEnd={() => setDraggedRecId(null)}
+                          >
+                            <td style={{ fontWeight: '600' }}>{r.party}</td>
+                            <td>{r.description}</td>
+                            <td style={{ textAlign: 'right', fontWeight: 'bold' }}>{fmtMoney(r.total_amount)}</td>
+                            <td style={{ textAlign: 'center' }}>
+                              {allPaid ? <span className="kasa-badge active">Tamamlandı</span> : <span className="kasa-badge pending">{paidCount} / {insts.length} Ödendi</span>}
+                            </td>
+                            <td style={{ textAlign: 'center' }}>
+                               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', flexWrap: 'nowrap' }}>
+                                 <button className="kasa-link" style={{ margin: 0 }} onClick={() => setPaymentReceivableId(paymentReceivableId === r.id ? null : r.id)}>
+                                   {paymentReceivableId === r.id ? 'Gizle' : 'Göster'}
+                                 </button>
+                                 <span style={{ color: 'var(--border)' }}>|</span>
+                                 <button className="kasa-link" style={{ margin: 0, color: 'var(--primary)' }} onClick={() => setEditReceivableTarget(r)}>Düzenle</button>
+                                 <span style={{ color: 'var(--border)' }}>|</span>
+                                 <button className="kasa-link" style={{ margin: 0, color: 'var(--primary)' }} onClick={() => handleDuplicateReceivable(r.id)}>Kopyala</button>
+                                 <span style={{ color: 'var(--border)' }}>|</span>
+                                 <button className="kasa-link" style={{ margin: 0, color: 'var(--expense)' }} onClick={() => handleDeleteReceivable(r.id)}>Sil</button>
+                               </div>
+                            </td>
+                          </tr>
+                          {paymentReceivableId === r.id && (
+                            <tr>
+                              <td colSpan="5" style={{ background: 'var(--bg)', padding: '10px 20px' }}>
+                                <div style={{ background: 'var(--card-bg)', padding: 15, borderRadius: 8, border: '1px solid var(--border)' }}>
+                                   <h4 style={{ margin: '0 0 10px 0', fontSize: '0.95rem' }}>Taksit Detayları</h4>
+                                   <table className="kasa-table" style={{ fontSize: '0.85rem' }}>
+                                     <thead>
+                                       <tr>
+                                         <th>Taksit No</th>
+                                         <th>Vade Tarihi</th>
+                                         <th style={{ textAlign: 'right' }}>Tutar</th>
+                                         <th style={{ textAlign: 'center' }}>Durum</th>
+                                         <th style={{ textAlign: 'center' }}>İşlem</th>
+                                       </tr>
+                                     </thead>
+                                     <tbody>
+                                       {insts.map(i => (
+                                          <tr key={i.id}>
+                                            <td>{i.installment_no}</td>
+                                            <td>{fmtDate(i.due_date)}</td>
+                                            <td style={{ textAlign: 'right' }}>
+                                              {editingReceivableInstId === i.id ? (
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 5 }}>
+                                                  <input type="number" className="kasa-input" style={{ width: '80px', padding: '4px', fontSize: '0.8rem' }} value={editReceivableInstAmount} onChange={e => setEditReceivableInstAmount(e.target.value)} />
+                                                  <button className="kasa-btn-solid" style={{ padding: '4px 8px', minWidth: 'auto', fontSize: '0.8rem' }} onClick={() => handleUpdateReceivableInstallmentAmount(i.id)}>Kaydet</button>
+                                                  <button className="kasa-btn-outline" style={{ padding: '4px 8px', minWidth: 'auto', fontSize: '0.8rem' }} onClick={() => setEditingReceivableInstId(null)}>İptal</button>
+                                                </div>
+                                              ) : (
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 5 }}>
+                                                  <span>{fmtMoney(i.amount)}</span>
+                                                  {!i.paid && (
+                                                    <>
+                                                      <button className="kasa-link" style={{ margin: 0, fontSize: '0.75rem', color: 'var(--gold)' }} onClick={() => { setEditingReceivableInstId(i.id); setEditReceivableInstAmount(i.amount); }}>Düzenle</button>
+                                                      <button className="kasa-link" style={{ margin: 0, fontSize: '0.75rem', color: 'var(--expense)' }} onClick={() => handleDeleteReceivableInstallment(i.id)}>Sil</button>
+                                                    </>
+                                                  )}
+                                                </div>
+                                              )}
+                                            </td>
+                                            <td style={{ textAlign: 'center' }}>
+                                              {i.paid ? <span style={{ color: 'var(--expense)' }}>Ödendi</span> : <span style={{ color: 'var(--text-light)' }}>Bekliyor</span>}
+                                            </td>
+                                            <td style={{ textAlign: 'center' }}>
+                                              {!i.paid && (
+                                                <button className="kasa-btn-solid" style={{ padding: '4px 10px', fontSize: '0.8rem', minWidth: 'auto' }} onClick={() => handlePayReceivableInstallment(i.id, i.amount, r.project_id, r.party + ' - ' + r.description + ' (' + i.installment_no + '. Taksit)')}>Tahsil Et</button>
+                                              )}
+                                            </td>
+                                          </tr>
+                                       ))}
+                                     </tbody>
+                                   </table>
+                                   <div style={{ marginTop: '10px' }}>
+                                      <button className="kasa-link" onClick={() => handleAddReceivableInstallment(r.id)}>+ Yeni Taksit Ekle</button>
+                                   </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         </>
       ) : projectTab === 'borclar' ? (
@@ -2415,6 +3044,52 @@ function EditTxnModal({ txn, banks, onClose, onSave }) {
           Kaydet
         </button>
         <button className="kasa-link" onClick={onClose}>Vazgeç</button>
+      </div>
+    </div>
+  );
+}
+
+function EditReceivableModal({ receivable, onClose, onSave }) {
+  const [error, setError] = useState('');
+  return (
+    <div className="kasa-modal-overlay">
+      <div className="kasa-auth-card" style={{ maxWidth: 420 }}>
+        <h2>Ödeme Planını Düzenle</h2>
+        <form onSubmit={(e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          const party = fd.get('party').trim();
+          const desc = fd.get('description').trim();
+          const amount = parseFloat(fd.get('amount'));
+          const rDate = fd.get('date');
+          
+          if (!party || isNaN(amount) || amount <= 0 || !rDate) {
+            setError('Lütfen zorunlu alanları doldurun');
+            return;
+          }
+          
+          onSave({ id: receivable.id, party, description: desc, total_amount: amount, receivable_date: rDate });
+        }}>
+          {error && <div className="kasa-error">{error}</div>}
+          <div className="kasa-form-group">
+            <label>Kişi / Firma</label>
+            <input type="text" name="party" defaultValue={receivable.party} className="kasa-input" required />
+          </div>
+          <div className="kasa-form-group">
+            <label>Açıklama</label>
+            <input type="text" name="description" defaultValue={receivable.description} className="kasa-input" />
+          </div>
+          <div className="kasa-form-group">
+            <label>Toplam Tutar (₺)</label>
+            <input type="number" step="0.01" name="amount" defaultValue={receivable.total_amount} className="kasa-input" required />
+          </div>
+          <div className="kasa-form-group">
+            <label>Tarih</label>
+            <input type="date" name="date" defaultValue={receivable.receivable_date} className="kasa-input" required />
+          </div>
+          <button type="submit" className="kasa-btn-solid" style={{ width: '100%', marginTop: 15 }}>Kaydet</button>
+          <button type="button" className="kasa-link" style={{ width: '100%', marginTop: 10, textAlign: 'center' }} onClick={onClose}>Vazgeç</button>
+        </form>
       </div>
     </div>
   );

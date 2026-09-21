@@ -188,3 +188,37 @@ create policy "allow all kasa_agreement_payments" on kasa_agreement_payments for
 drop policy if exists "allow all kasa_rates" on kasa_rates;
 create policy "allow all kasa_rates" on kasa_rates for all using (true) with check (true);
 
+-- Yeni Eklenenler: Kat Malikleri Ödeme Planı (Alacaklar)
+create table if not exists kasa_receivables (
+  id text primary key,
+  project_id text not null references kasa_projects(id) on delete cascade,
+  party text not null,
+  description text,
+  total_amount numeric not null,
+  currency text not null default 'TRY',
+  receivable_date date not null,
+  added_by text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists kasa_receivable_installments (
+  id text primary key,
+  receivable_id text not null references kasa_receivables(id) on delete cascade,
+  installment_no int not null,
+  due_date date not null,
+  amount numeric not null,
+  paid boolean not null default false,
+  paid_date date,
+  paid_by text,
+  transaction_id text, -- Orijinal gelir transaction id'sini tutmak için (isteğe bağlı)
+  created_at timestamptz not null default now()
+);
+
+alter table kasa_receivables enable row level security;
+alter table kasa_receivable_installments enable row level security;
+
+drop policy if exists "allow all kasa_receivables" on kasa_receivables;
+create policy "allow all kasa_receivables" on kasa_receivables for all using (true) with check (true);
+
+drop policy if exists "allow all kasa_receivable_installments" on kasa_receivable_installments;
+create policy "allow all kasa_receivable_installments" on kasa_receivable_installments for all using (true) with check (true);
