@@ -332,3 +332,113 @@ html, body{margin:0; padding:0;}
 .kasa-table th { border-bottom: 2px solid var(--line); font-weight: 600; padding: 12px; font-size: 13px; color: var(--ink-soft); }
 .kasa-table td { border-bottom: 1px solid var(--line); padding: 12px; font-size: 14px; }
 .kasa-table tr:last-child td { border-bottom: none; }
+
+.kasa-share-bar{
+  display:flex; gap:8px; flex-wrap:wrap; margin: 0 0 12px;
+}
+.kasa-share-btn{
+  flex:1; min-width:105px; padding:7px 10px; border-radius: var(--radius);
+  border:1.5px solid var(--line); background:white; color:var(--ink);
+  font-family:'IBM Plex Mono', monospace; font-size:11px; font-weight:600;
+  cursor:pointer; text-align:center; white-space:nowrap;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.kasa-share-btn:hover{ border-color:var(--ink); background:var(--paper-2); }
+.kasa-share-btn.whatsapp{ border-color:var(--income); color:var(--income); background:var(--income-soft); }
+.kasa-share-btn.whatsapp:hover{ background:var(--income); color:white; }
+
+.kasa-print-only{ display:none; }
+
+.kasa-print-sheet{
+  font-family:'Inter', sans-serif;
+  color:#1c211a;
+  background:#fff;
+  max-width:780px;
+  margin:0 auto;
+}
+.kasa-print-head{
+  display:flex; justify-content:space-between; align-items:flex-start; gap:16px;
+  padding-bottom:14px; border-bottom:2px solid #22281f; margin-bottom:18px;
+}
+.kasa-print-company{
+  font-family:'Fraunces', serif; font-size:22px; font-weight:700; margin:0 0 4px; color:#1c211a;
+}
+.kasa-print-doc-type{
+  font-family:'IBM Plex Mono', monospace; font-size:11px; letter-spacing:0.14em;
+  text-transform:uppercase; color:#55584c; margin:0;
+}
+.kasa-print-meta{
+  text-align:right; font-family:'IBM Plex Mono', monospace; font-size:11px;
+  color:#55584c; line-height:1.6;
+}
+.kasa-print-meta strong{ color:#1c211a; }
+.kasa-print-party-box{
+  margin-bottom:16px; padding:12px 14px; border:1px solid #d8cfb4; border-radius:4px;
+  background:#faf8f2; -webkit-print-color-adjust:exact; print-color-adjust:exact;
+}
+.kasa-print-party-label{
+  font-family:'IBM Plex Mono', monospace; font-size:10px; letter-spacing:0.1em;
+  text-transform:uppercase; color:#55584c; margin-bottom:3px;
+}
+.kasa-print-party-name{
+  font-family:'Fraunces', serif; font-size:18px; font-weight:700; color:#1c211a;
+}
+.kasa-print-party-desc{
+  font-size:13px; color:#55584c; margin-top:4px;
+}
+.kasa-print-summary{
+  display:grid; grid-template-columns:repeat(3, 1fr); gap:12px; margin-bottom:20px;
+}
+.kasa-print-summary-card{
+  border:1px solid #d8cfb4; border-radius:4px; padding:12px 14px; background:#faf8f2;
+  -webkit-print-color-adjust:exact; print-color-adjust:exact;
+}
+.kasa-print-summary-label{
+  font-family:'IBM Plex Mono', monospace; font-size:10px; letter-spacing:0.1em;
+  text-transform:uppercase; color:#55584c; margin-bottom:6px;
+}
+.kasa-print-summary-val{
+  font-family:'IBM Plex Mono', monospace; font-size:17px; font-weight:600; color:#1c211a;
+}
+.kasa-print-summary-val.paid{ color:#2f6f4e; }
+.kasa-print-summary-val.rem{ color:#a83a2c; }
+.kasa-print-table{
+  width:100%; border-collapse:collapse; font-size:13px;
+}
+.kasa-print-table thead{ display:table-header-group; }
+.kasa-print-table tr{ break-inside:avoid; page-break-inside:avoid; }
+.kasa-print-table th{
+  text-align:left; font-family:'IBM Plex Mono', monospace; font-size:11px;
+  letter-spacing:0.06em; text-transform:uppercase; color:#55584c;
+  padding:9px 8px; border-bottom:1.5px solid #22281f;
+}
+.kasa-print-table td{
+  padding:9px 8px; border-bottom:1px solid #e4decb; vertical-align:top;
+}
+.kasa-print-table th.num, .kasa-print-table td.num{
+  text-align:right; font-family:'IBM Plex Mono', monospace; white-space:nowrap;
+}
+.kasa-print-table td.mono{
+  font-family:'IBM Plex Mono', monospace; white-space:nowrap;
+}
+.kasa-print-table tfoot td{
+  font-weight:600; border-top:1.5px solid #22281f; border-bottom:none; padding-top:10px;
+}
+.kasa-print-table tfoot tr.rem-row td{
+  border-top:1px dashed #d8cfb4; padding-top:6px;
+}
+.kasa-print-foot{
+  margin-top:24px; padding-top:10px; border-top:1px solid #e4decb;
+  font-family:'IBM Plex Mono', monospace; font-size:10px; color:#777a6e;
+  display:flex; justify-content:space-between;
+}
+
+@media print{
+  @page{ size:A4 portrait; margin:15mm; }
+  html, body{ background:#fff !important; color:#1c211a !important; }
+  #kasa-app.kasa-has-print-sheet{
+    background:#fff !important; padding:0 !important; min-height:auto !important;
+  }
+  #kasa-app.kasa-has-print-sheet .kasa-screen-only{ display:none !important; }
+  #kasa-app.kasa-has-print-sheet .kasa-print-only{ display:block !important; }
+}

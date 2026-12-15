@@ -855,8 +855,19 @@ export default function KasaApp() {
     );
   }
 
+  const activePaymentAgreement = paymentAgreementId
+    ? agreements.find((a) => a.id === paymentAgreementId) || null
+    : null;
+  const activePaymentAgreementRows = activePaymentAgreement
+    ? agreementPayments.filter((p) => p.agreement_id === paymentAgreementId)
+    : [];
+  const activePaymentProjectName = activePaymentAgreement
+    ? projects.find((p) => p.id === activePaymentAgreement.project_id)?.name || ''
+    : '';
+
   return (
-    <div id="kasa-app">
+    <div id="kasa-app" className={activePaymentAgreement ? 'kasa-has-print-sheet' : ''}>
+      <div className="kasa-screen-only">
       {view === 'setup' && <SetupScreen onSubmit={async (s) => { const ok = await saveSettings(s); if (ok) setView('login'); }} />}
 
       {view === 'login' && settings && (
@@ -987,10 +998,12 @@ export default function KasaApp() {
         />
       )}
 
-      {paymentAgreementId && (
+      {activePaymentAgreement && (
         <AgreementPaymentModal
-          agreement={agreements.find((a) => a.id === paymentAgreementId)}
-          payments={agreementPayments.filter((p) => p.agreement_id === paymentAgreementId)}
+          agreement={activePaymentAgreement}
+          payments={activePaymentAgreementRows}
+          companyName={settings?.company_name}
+          projectName={activePaymentProjectName}
           onAddPayment={async (amount, date, desc) => { await addAgreementPayment({ agreementId: paymentAgreementId, amount, date, desc, addedBy: currentUser }); }}
           onEditPayment={updateAgreementPayment}
           onDeletePayment={(id) => setConfirmModal({ message: 'Bu ödeme kaydını silmek istediğinize emin misiniz?', onYes: () => deleteAgreementPayment(id) })}
@@ -1108,6 +1121,16 @@ export default function KasaApp() {
           message={confirmModal.message}
           onNo={() => setConfirmModal(null)}
           onYes={async () => { const action = confirmModal.onYes; setConfirmModal(null); await action(); }}
+        />
+      )}
+      </div>
+
+      {activePaymentAgreement && (
+        <AgreementPrintSheet
+          agreement={activePaymentAgreement}
+          payments={activePaymentAgreementRows}
+          companyName={settings?.company_name}
+          projectName={activePaymentProjectName}
         />
       )}
     </div>
@@ -2685,9 +2708,177 @@ function EditPaymentModal({ payment, currency, maxAmount, onClose, onSave }) {
   );
 }
 
-function AgreementPaymentModal({ agreement, payments, onAddPayment, onEditPayment, onDeletePayment, onClose }) {
+function fmtDateFull(d) {
+  if (!d) return '';
+  const parts = String(d).slice(0, 10).split('-');
+  if (parts.length === 3) return `${parts[2]}.${parts[1]}.${parts[0]}`;
+  const dt = new Date(d);
+  return dt.toLocaleDateString('tr-TR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function hasDistinctDescription(agreement) {
+  if (!agreement?.description) return false;
+  return agreement.description.trim().toLowerCase() !== (agreement.party || '').trim().toLowerCase();
+}
+
+function buildAgreementShareText(agreement, payments, { companyName, projectName } = {}) {
+  const paidAmount = agreementPaidAmount(agreement, payments);
+  const remaining = agreementRemaining(agreement, payments);
+  const settled = remaining <= 0.0001;
+  const chronological = [...payments].sort(
+    (a, b) => a.payment_date.localeCompare(b.payment_date) || new Date(a.created_at) - new Date(b.created_at)
+  );
+
+  const lines = [`*${agreement.party} — Ödeme Özeti*`];
+  const metaParts = [companyName, projectName].filter(Boolean);
+  if (metaParts.length > 0) lines.push(metaParts.join(' · '));
+  if (hasDistinctDescription(agreement)) lines.push(`İş / Açıklama: ${agreement.description.trim()}`);
+  lines.push(`Tarih: ${fmtDateFull(todayStr())}`);
+  lines.push('');
+  lines.push(`Anlaşma Tutarı: ${fmtMoney(Number(agreement.total_amount))}`);
+  lines.push(`Ödenen: ${fmtMoney(paidAmount)}`);
+  lines.push(`Kalan: ${settled ? '0,00 ₺ (Ödendi)' : fmtMoney(remaining)}`);
+  lines.push('');
+
+  if (chronological.length === 0) {
+    lines.push('Henüz ödeme kaydı bulunmamaktadır.');
+  } else {
+    lines.push(`*Yapılan Ödemeler (${chronological.length}):*`);
+    chronological.forEach((p, idx) => {
+      const descPart = p.description ? ` (${p.description.trim()})` : '';
+      lines.push(`${idx + 1}. ${fmtDateFull(p.payment_date)} — ${fmtMoney(Number(p.amount))}${descPart}`);
+    });
+  }
+
+  return lines.join('\n');
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* fallback below */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+function AgreementPrintSheet({ agreement, payments, companyName, projectName }) {
+  if (!agreement) return null;
+  const paidAmount = agreementPaidAmount(agreement, payments);
+  const remaining = agreementRemaining(agreement, payments);
+  const settled = remaining <= 0.0001;
+  const chronological = [...payments].sort(
+    (a, b) => a.payment_date.localeCompare(b.payment_date) || new Date(a.created_at) - new Date(b.created_at)
+  );
+
+  return (
+    <div className="kasa-print-only">
+      <div className="kasa-print-sheet">
+        <div className="kasa-print-head">
+          <div>
+            <h1 className="kasa-print-company">{companyName || 'Kasa Defteri'}</h1>
+            <p className="kasa-print-doc-type">Ödeme Ekstresi</p>
+          </div>
+          <div className="kasa-print-meta">
+            <div>Düzenleme: <strong>{fmtDateFull(todayStr())}</strong></div>
+            {projectName && <div>Proje: <strong>{projectName}</strong></div>}
+            {agreement.agreement_date && <div>Anlaşma Tarihi: <strong>{fmtDateFull(agreement.agreement_date)}</strong></div>}
+          </div>
+        </div>
+
+        <div className="kasa-print-party-box">
+          <div className="kasa-print-party-label">Kişi / Firma</div>
+          <div className="kasa-print-party-name">{agreement.party}</div>
+          {hasDistinctDescription(agreement) && (
+            <div className="kasa-print-party-desc">{agreement.description}</div>
+          )}
+        </div>
+
+        <div className="kasa-print-summary">
+          <div className="kasa-print-summary-card">
+            <div className="kasa-print-summary-label">Anlaşma Tutarı</div>
+            <div className="kasa-print-summary-val">{fmtMoney(Number(agreement.total_amount))}</div>
+          </div>
+          <div className="kasa-print-summary-card">
+            <div className="kasa-print-summary-label">Toplam Ödenen</div>
+            <div className="kasa-print-summary-val paid">{fmtMoney(paidAmount)}</div>
+          </div>
+          <div className="kasa-print-summary-card">
+            <div className="kasa-print-summary-label">Kalan Bakiye</div>
+            <div className={`kasa-print-summary-val ${settled ? 'paid' : 'rem'}`}>
+              {settled ? '0,00 ₺ (Ödendi)' : fmtMoney(remaining)}
+            </div>
+          </div>
+        </div>
+
+        <table className="kasa-print-table">
+          <thead>
+            <tr>
+              <th style={{ width: 36 }}>#</th>
+              <th style={{ width: 105 }}>Tarih</th>
+              <th>Açıklama</th>
+              <th className="num" style={{ width: 140 }}>Tutar</th>
+            </tr>
+          </thead>
+          <tbody>
+            {chronological.length === 0 ? (
+              <tr>
+                <td colSpan="4" style={{ textAlign: 'center', color: '#55584c', padding: '20px 8px' }}>
+                  Henüz ödeme kaydı bulunmamaktadır.
+                </td>
+              </tr>
+            ) : (
+              chronological.map((p, idx) => (
+                <tr key={p.id}>
+                  <td className="mono">{idx + 1}</td>
+                  <td className="mono">{fmtDateFull(p.payment_date)}</td>
+                  <td>{p.description || '—'}</td>
+                  <td className="num">{fmtMoney(Number(p.amount))}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td colSpan="3">Toplam Ödenen ({chronological.length} ödeme)</td>
+              <td className="num">{fmtMoney(paidAmount)}</td>
+            </tr>
+            <tr className="rem-row">
+              <td colSpan="3">Kalan Bakiye</td>
+              <td className="num" style={{ color: settled ? '#2f6f4e' : '#a83a2c' }}>
+                {fmtMoney(remaining)}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+
+        <div className="kasa-print-foot">
+          <span>{companyName || 'Kasa Defteri'}</span>
+          <span>Bilgilendirme amaçlı ödeme özetidir</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AgreementPaymentModal({ agreement, payments, companyName, projectName, onAddPayment, onEditPayment, onDeletePayment, onClose }) {
   const [error, setError] = useState('');
   const [editingPayment, setEditingPayment] = useState(null);
+  const [copied, setCopied] = useState(false);
   if (!agreement) return null;
   const paidAmount = agreementPaidAmount(agreement, payments);
   const remaining = agreementRemaining(agreement, payments);
@@ -2695,6 +2886,35 @@ function AgreementPaymentModal({ agreement, payments, onAddPayment, onEditPaymen
   const sortedPayments = [...payments].sort(
     (a, b) => b.payment_date.localeCompare(a.payment_date) || new Date(b.created_at) - new Date(a.created_at)
   );
+
+  function handlePrint() {
+    const prevTitle = document.title;
+    const safeName = (agreement.party || 'Odeme').replace(/[\\/:*?"<>|]/g, '-');
+    document.title = `${safeName} - Ödeme Ekstresi (${todayStr()})`;
+    const restore = () => {
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    window.print();
+    setTimeout(restore, 1500);
+  }
+
+  async function handleCopyText() {
+    const text = buildAgreementShareText(agreement, payments, { companyName, projectName });
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } else {
+      setError('Metin kopyalanamadı. Tarayıcı izinlerini kontrol edin.');
+    }
+  }
+
+  function handleWhatsApp() {
+    const text = buildAgreementShareText(agreement, payments, { companyName, projectName });
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+  }
 
   function submit(amount) {
     if (!amount || amount <= 0) { setError('Geçerli bir tutar girin.'); return; }
@@ -2722,6 +2942,18 @@ function AgreementPaymentModal({ agreement, payments, onAddPayment, onEditPaymen
           <span>Toplam <strong>{fmtMoney(Number(agreement.total_amount))}</strong></span>
           <span>Ödenen <strong>{fmtMoney(paidAmount)}</strong></span>
           <span>Kalan <strong style={{ color: settled ? 'var(--income)' : 'var(--expense)' }}>{fmtMoney(remaining)}</strong></span>
+        </div>
+
+        <div className="kasa-share-bar">
+          <button type="button" className="kasa-share-btn" onClick={handlePrint}>
+            PDF / Yazdır
+          </button>
+          <button type="button" className="kasa-share-btn" onClick={handleCopyText}>
+            {copied ? '✓ Kopyalandı' : 'Metni Kopyala'}
+          </button>
+          <button type="button" className="kasa-share-btn whatsapp" onClick={handleWhatsApp}>
+            WhatsApp
+          </button>
         </div>
 
         <div className="kasa-payment-list">
